@@ -35,6 +35,7 @@ struct ExporterHandles {
 struct ProtocolHandles {
     flows_processed: Counter,
     parse_errors: Counter,
+    undecoded_sets: Counter,
 }
 
 impl NetflowMetrics {
@@ -95,6 +96,11 @@ impl NetflowMetrics {
                 parse_errors: counter!(
                     CounterName::NetflowParseErrorsTotal,
                     "protocol" => protocol,
+                    "source_ip" => source_ip.clone(),
+                ),
+                undecoded_sets: counter!(
+                    CounterName::NetflowUndecodedSetsTotal,
+                    "protocol" => protocol,
                     "source_ip" => source_ip,
                 ),
             }
@@ -112,13 +118,21 @@ impl NetflowMetrics {
         exporter.last_seen.set(LossyF64(seconds));
     }
 
-    /// Flow records of `protocol` from `source`, options records not counted.
-    pub(crate) fn flows_processed(&mut self, source: IpAddr, protocol: &'static str, count: u64) {
-        if count > 0 {
-            self.protocol(source, protocol)
-                .flows_processed
-                .increment(count);
+    /// What a datagram of `protocol` from `source` held: its flows, and its data sets that could
+    /// not be decoded for lack of a template.
+    pub(crate) fn datagram_processed(
+        &mut self,
+        source: IpAddr,
+        protocol: &'static str,
+        flows: usize,
+        undecoded_sets: usize,
+    ) {
+        if flows == 0 && undecoded_sets == 0 {
+            return;
         }
+        let handles = self.protocol(source, protocol);
+        handles.flows_processed.increment(flows as u64);
+        handles.undecoded_sets.increment(undecoded_sets as u64);
     }
 
     /// A datagram of `protocol` from `source` that could not be parsed.

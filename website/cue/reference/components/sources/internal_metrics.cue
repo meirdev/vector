@@ -906,7 +906,7 @@ components: sources: internal_metrics: {
 			}
 		}
 		netflow_received_bytes_total: {
-			description:       "The total number of bytes of the datagrams the `netflow` source received from an exporter."
+			description:       "The total number of bytes of the datagrams the `netflow` source received from an exporter, whether they parsed or not."
 			type:              "counter"
 			default_namespace: "vector"
 			tags: _component_tags & {
@@ -919,6 +919,15 @@ components: sources: internal_metrics: {
 			default_namespace: "vector"
 			tags: _component_tags & {
 				family:    _netflow_family
+				source_ip: _netflow_source_ip
+			}
+		}
+		netflow_undecoded_sets_total: {
+			description:       "The total number of NetFlow v9 and IPFIX data sets from an exporter that the `netflow` source could not decode, for lack of a template that matches them. Their flows are dropped."
+			type:              "counter"
+			default_namespace: "vector"
+			tags: _component_tags & {
+				protocol:  _netflow_protocol
 				source_ip: _netflow_source_ip
 			}
 		}

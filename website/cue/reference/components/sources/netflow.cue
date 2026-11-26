@@ -48,26 +48,284 @@ components: sources: netflow: {
 
 	configuration: generated.components.sources.netflow.configuration
 
-	outputs: [
-		components._default_output,
-		{
-			name: "options"
-			description: """
-				NetFlow v9 and IPFIX options records go to this output: what an exporter says about
-				its interfaces, samplers, and observation domains, rather than about flows. Use
-				`<component_id>.options` as an input to downstream transforms and sinks. Nothing is
-				sent to this output for NetFlow v5 and sFlow, which have no options records.
-				"""
-		},
-	]
-
 	output: logs: flow: {
 		description: """
-			A flow record. With `format` set to `ipfix`, its fields are the record's IPFIX
-			information elements, keyed by name; with `format` set to `common`, they are a fixed
-			set of fields mapped from those elements.
+			A flow record, with the same fields whatever protocol it arrived in. A field the
+			exporter did not send is left out.
 			"""
 		fields: {
+			bgp_next_hop: {
+				description: "The BGP next hop address."
+				required:    false
+				type: string: {
+					examples: ["198.51.100.254"]
+				}
+			}
+			bytes: {
+				description: "The number of bytes in the flow, before any sampling is accounted for."
+				required:    false
+				type: uint: {
+					examples: [1500]
+					unit: "bytes"
+				}
+			}
+			dst_addr: {
+				description: "The destination IP address."
+				required:    false
+				type: string: {
+					examples: ["198.51.100.2"]
+				}
+			}
+			dst_as: {
+				description: "The destination BGP autonomous system number."
+				required:    false
+				type: uint: {
+					examples: [64501]
+					unit: null
+				}
+			}
+			dst_mac: {
+				description: "The destination MAC address."
+				required:    false
+				type: string: {
+					examples: ["00:1b:21:aa:bb:cc"]
+				}
+			}
+			dst_net: {
+				description: "The prefix length of the destination address's network."
+				required:    false
+				type: uint: {
+					examples: [24]
+					unit: null
+				}
+			}
+			dst_port: {
+				description: "The destination transport port."
+				required:    false
+				type: uint: {
+					examples: [51000]
+					unit: null
+				}
+			}
+			dst_vlan: {
+				description: "The VLAN ID after the flow left the observation point."
+				required:    false
+				type: uint: {
+					examples: [200]
+					unit: null
+				}
+			}
+			etype: {
+				description: "The EtherType of the flow's packets, such as `2048` for IPv4 and `34525` for IPv6."
+				required:    false
+				type: uint: {
+					examples: [2048]
+					unit: null
+				}
+			}
+			forwarding_status: {
+				description: "The forwarding status the exporter assigned to the flow."
+				required:    false
+				type: uint: {
+					examples: [64]
+					unit: null
+				}
+			}
+			fragment_id: {
+				description: "The IP fragment identification."
+				required:    false
+				type: uint: {
+					examples: [54321]
+					unit: null
+				}
+			}
+			fragment_offset: {
+				description: "The IP fragment offset."
+				required:    false
+				type: uint: {
+					examples: [0]
+					unit: null
+				}
+			}
+			icmp_code: {
+				description: "The ICMP code."
+				required:    false
+				type: uint: {
+					examples: [0]
+					unit: null
+				}
+			}
+			icmp_type: {
+				description: "The ICMP type."
+				required:    false
+				type: uint: {
+					examples: [8]
+					unit: null
+				}
+			}
+			in_if: {
+				description: "The SNMP index of the interface the flow came in on."
+				required:    false
+				type: uint: {
+					examples: [1]
+					unit: null
+				}
+			}
+			ip_tos: {
+				description: "The IP type of service."
+				required:    false
+				type: uint: {
+					examples: [0]
+					unit: null
+				}
+			}
+			ip_ttl: {
+				description: "The IP time to live."
+				required:    false
+				type: uint: {
+					examples: [64]
+					unit: null
+				}
+			}
+			ipv6_flow_label: {
+				description: "The IPv6 flow label."
+				required:    false
+				type: uint: {
+					examples: [0]
+					unit: null
+				}
+			}
+			next_hop: {
+				description: "The IP next hop address."
+				required:    false
+				type: string: {
+					examples: ["192.0.2.254"]
+				}
+			}
+			observation_domain_id: {
+				description: "The observation domain the flow came from, for NetFlow v9 and IPFIX."
+				required:    false
+				type: uint: {
+					examples: [1]
+					unit: null
+				}
+			}
+			out_if: {
+				description: "The SNMP index of the interface the flow went out on."
+				required:    false
+				type: uint: {
+					examples: [2]
+					unit: null
+				}
+			}
+			packets: {
+				description: "The number of packets in the flow, before any sampling is accounted for."
+				required:    false
+				type: uint: {
+					examples: [10]
+					unit: null
+				}
+			}
+			proto: {
+				description: "The IP protocol number, such as `6` for TCP and `17` for UDP."
+				required:    false
+				type: uint: {
+					examples: [6]
+					unit: null
+				}
+			}
+			sampler_address: {
+				description: "The address of the exporter, or for sFlow, of the agent that sampled the flow."
+				required:    true
+				type: string: {
+					examples: ["192.0.2.10"]
+				}
+			}
+			sampling_rate: {
+				description: "The sampling rate the exporter stated: one packet in this many was sampled."
+				required:    false
+				type: uint: {
+					examples: [1000]
+					unit: null
+				}
+			}
+			sequence_num: {
+				description: "The sequence number of the packet or sample the flow arrived in."
+				required:    true
+				type: uint: {
+					examples: [42]
+					unit: null
+				}
+			}
+			src_addr: {
+				description: "The source IP address."
+				required:    false
+				type: string: {
+					examples: ["192.0.2.1"]
+				}
+			}
+			src_as: {
+				description: "The source BGP autonomous system number."
+				required:    false
+				type: uint: {
+					examples: [64500]
+					unit: null
+				}
+			}
+			src_mac: {
+				description: "The source MAC address."
+				required:    false
+				type: string: {
+					examples: ["00:1b:21:aa:bb:cc"]
+				}
+			}
+			src_net: {
+				description: "The prefix length of the source address's network."
+				required:    false
+				type: uint: {
+					examples: [24]
+					unit: null
+				}
+			}
+			src_port: {
+				description: "The source transport port."
+				required:    false
+				type: uint: {
+					examples: [443]
+					unit: null
+				}
+			}
+			src_vlan: {
+				description: "The VLAN ID the flow was observed on."
+				required:    false
+				type: uint: {
+					examples: [100]
+					unit: null
+				}
+			}
+			tcp_flags: {
+				description: "The TCP flags seen in the flow's packets, ORed together."
+				required:    false
+				type: uint: {
+					examples: [18]
+					unit: null
+				}
+			}
+			time_flow_end: {
+				description: "When the flow's last packet was seen."
+				required:    false
+				type: timestamp: {}
+			}
+			time_flow_start: {
+				description: "When the flow's first packet was seen."
+				required:    false
+				type: timestamp: {}
+			}
+			time_received: {
+				description: "When the source received the datagram the flow arrived in."
+				required:    true
+				type: timestamp: {}
+			}
 			flow_type: {
 				description: "The protocol the record arrived in."
 				required:    true
@@ -84,7 +342,7 @@ components: sources: netflow: {
 				description: "The IP address of the exporter that sent the record."
 				required:    true
 				type: string: {
-					examples: ["192.0.2.1"]
+					examples: ["192.0.2.10"]
 				}
 			}
 			source_type: {
@@ -97,17 +355,10 @@ components: sources: netflow: {
 			timestamp: fields._current_timestamp
 			"*": {
 				description: """
-					With `format` set to `ipfix`, every information element of the record, keyed
-					by its name in [IANA's registry](\(urls.iana_ipfix_elements)), such as
-					`sourceIPv4Address` or `octetDeltaCount`, or by a `custom_elements` name. An
-					element the source does not know is keyed by its number, such as `(35632/80)`,
-					and its value is hexadecimal. An element a record holds more than once is keyed
-					by an array of its values.
-
-					Integers and floats are numbers, date-times are timestamps, and addresses and
-					octet arrays are strings in their [RFC 7373](\(urls.rfc_7373)) textual form.
+					The `extra_fields`, each keyed by its `name`. A record that lacks an element
+					leaves its field out.
 					"""
-				required:    false
+				required: false
 				type: "*": {}
 			}
 		}
@@ -122,41 +373,10 @@ components: sources: netflow: {
 				198.51.100.2:51000 of 10 packets and 1500 bytes.
 				"""
 			output: log: {
-				sourceIPv4Address:           "192.0.2.1"
-				destinationIPv4Address:      "198.51.100.2"
-				sourceTransportPort:         443
-				destinationTransportPort:    51000
-				protocolIdentifier:          6
-				tcpControlBits:              18
-				packetDeltaCount:            10
-				octetDeltaCount:             1500
-				ingressInterface:            1
-				egressInterface:             2
-				flowStartMilliseconds:       "2023-11-14T22:13:10Z"
-				flowEndMilliseconds:         "2023-11-14T22:13:19Z"
-				originalExporterIPv4Address: "192.0.2.10"
-				exporterTransportPort:       2055
-				collectionTimeMilliseconds:  "2023-11-14T22:13:20.104Z"
-				flow_type:                   "netflow_v5"
-				host:                        "192.0.2.10"
-				source_type:                 "netflow"
-				timestamp:                   "2023-11-14T22:13:20.104Z"
-			}
-		},
-		{
-			title: "The same flow in the common format"
-			configuration: {
-				format: "common"
-			}
-			input: """
-				A NetFlow v5 datagram from 192.0.2.10 with one TCP flow from 192.0.2.1:443 to
-				198.51.100.2:51000 of 10 packets and 1500 bytes.
-				"""
-			output: log: {
 				flow_type:       "netflow_v5"
 				time_received:   "2023-11-14T22:13:20.104Z"
-				sequence_num:    42
 				sampler_address: "192.0.2.10"
+				sequence_num:    42
 				time_flow_start: "2023-11-14T22:13:10Z"
 				time_flow_end:   "2023-11-14T22:13:19Z"
 				bytes:           1500
@@ -187,11 +407,10 @@ components: sources: netflow: {
 				`sflow`, it reads [sFlow v5](\(urls.sflow_v5)), which exporters send to a port of its
 				own. Run one source for each.
 
-				Whatever the protocol, each flow is converted to a record of IPFIX information
-				elements, so that flows from different exporters have the same fields. The source
-				adds the exporter's address, the time the datagram was received, absolute flow start
-				and end times in place of NetFlow's uptime-relative ones, and the sampling rate the
-				exporter stated. Decoding is done by [rustflow](\(urls.rustflow)).
+				Whatever the protocol, each flow is converted to the same set of fields, so that flows
+				from different exporters can be handled alike. The source makes NetFlow's
+				uptime-relative times absolute, and applies the sampling rate the exporter stated.
+				Decoding is done by [rustflow](\(urls.rustflow)).
 				"""
 		}
 		templates: {
@@ -199,19 +418,43 @@ components: sources: netflow: {
 			body: """
 				NetFlow v9 and IPFIX exporters describe their records with templates, which they
 				send periodically. Data that arrives before its template, such as right after Vector
-				starts, cannot be decoded and is dropped, unless the `pending` option is set to hold
-				it until the template arrives. Templates are kept for each exporter's address, port,
-				and observation domain, and expire `template_timeout_secs` after they were last
-				received.
+				starts, cannot be decoded and is dropped until the template arrives; the
+				`netflow_undecoded_sets_total` metric counts the data sets dropped this way. Templates
+				are kept for each exporter's address and expire `template_timeout_secs` after they
+				were last received.
+				"""
+		}
+		extra_fields: {
+			title: "Extra fields"
+			body: """
+				A flow has a fixed set of fields. To keep other information elements of NetFlow v9 and
+				IPFIX data records, list them in `extra_fields`: an element of IANA's registry by
+				its name, such as `ingressPhysicalInterface`, or any other element, such as a
+				vendor's, by its `enterprise_number` and `id`, with the `name` to key it by and the
+				`data_type` to decode it as.
+
+				```yaml
+				extra_fields:
+				  - name: ingressPhysicalInterface
+				  - name: ntopL7Protocol
+				    enterprise_number: 35632
+				    id: 80
+				    data_type: unsigned16
+				```
+
+				Integers and floats are numbers, date-times are timestamps, and addresses and octet
+				arrays are strings in their RFC 7373 textual form. NetFlow v5 and sFlow records have
+				no information elements, so their flows have no extra fields.
 				"""
 		}
 		options_records: {
 			title: "Options records"
 			body: """
 				NetFlow v9 and IPFIX exporters also send options records, which describe the
-				exporter rather than flows: interface names, sampler configurations, and so on. The
-				source applies the sampling they state to the flows that follow, and sends the
-				records themselves to the `options` output.
+				exporter rather than flows: sampler configurations, interface names, and so on. The
+				source does not emit them as events. It keeps what they say for each exporter, and
+				applies it to the flows that follow: a sampling rate an options record states for an
+				observation domain or a sampler becomes the `sampling_rate` of its flows.
 				"""
 		}
 	}
@@ -226,6 +469,7 @@ components: sources: netflow: {
 		netflow_parse_errors_total:                   components.sources.internal_metrics.output.metrics.netflow_parse_errors_total
 		netflow_received_bytes_total:                 components.sources.internal_metrics.output.metrics.netflow_received_bytes_total
 		netflow_received_packets_total:               components.sources.internal_metrics.output.metrics.netflow_received_packets_total
+		netflow_undecoded_sets_total:                 components.sources.internal_metrics.output.metrics.netflow_undecoded_sets_total
 		netflow_unknown_version_packets_total:        components.sources.internal_metrics.output.metrics.netflow_unknown_version_packets_total
 	}
 }

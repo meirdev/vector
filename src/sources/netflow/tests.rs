@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
 
-use futures::{Stream, StreamExt};
-use rustflow_core_new::protocol::information_element::iana;
+use futures::Stream;
+use rustflow_core::information_element::ElementId;
 use tokio::{net::UdpSocket, time::Duration};
 use vector_lib::{
     config::LogNamespace,
-    event::{Event, EventStatus, into_event_stream},
+    event::Event,
     lookup::{event_path, owned_value_path, path},
     metrics::Controller,
 };
@@ -37,28 +37,16 @@ fn config_defaults_and_options() {
     let config: NetflowConfig = serde_yaml::from_str(indoc::indoc! {r"
         address: 0.0.0.0:6343
         family: sflow
-        format: common
         template_timeout_secs: 600
-        pending:
-          max_bytes: 4096
-        custom_elements:
-          - enterprise_number: 35632
-            id: 80
-            name: ntopL7Protocol
-            data_type: unsigned16
     "})
     .unwrap();
 
     assert_eq!(config.family, FlowFamily::Sflow);
-    assert_eq!(config.format, RecordFormat::Common);
     assert_eq!(config.template_timeout_secs, Duration::from_mins(10));
-    let pending = config.pending.unwrap();
-    assert_eq!(pending.max_bytes, 4096);
-    assert_eq!(pending.max_age_secs, default_pending_max_age());
-    let registry = config.registry();
-    let element = registry.get(ElementId::from((35632, 80))).unwrap();
-    assert_eq!(element.name, "ntopL7Protocol");
-    assert_eq!(element.data_type, DataType::Unsigned16);
+
+    let config: NetflowConfig = serde_yaml::from_str("address: 0.0.0.0:2055").unwrap();
+    assert_eq!(config.family, FlowFamily::Netflow);
+    assert_eq!(config.template_timeout_secs, Duration::from_mins(30));
 }
 
 fn words(values: &[u16]) -> Vec<u8> {
@@ -115,15 +103,35 @@ fn ipfix(sets: &[Vec<u8>]) -> Vec<u8> {
     .concat()
 }
 
-/// An IPFIX datagram with a template, a flow of it, an options template for interface names and
-/// an options record of it. The template has an enterprise element, ntop's 35632/80 in two bytes.
-fn ipfix_with_options() -> Vec<u8> {
+/// An IPFIX datagram with an options template and a record of it, stating that the observation
+/// domain samples one packet in 100.
+fn ipfix_sampling_options() -> Vec<u8> {
+    let options_template = set(
+        3,
+        &words(&[
+            257,
+            2,
+            1,
+            ElementId::OBSERVATION_DOMAIN_ID.id(),
+            4,
+            ElementId::SAMPLING_INTERVAL.id(),
+            4,
+        ]),
+    );
+    let options = set(257, &[1u32.to_be_bytes(), 100u32.to_be_bytes()].concat());
+    ipfix(&[options_template, options])
+}
+
+/// An IPFIX datagram with a template and a flow of it. The template has two elements flows have
+/// no common field for: `flowEndReason`, and an enterprise element, ntop's 35632/80 in two bytes.
+fn ipfix_flow() -> Vec<u8> {
     let template = set(
         2,
         &[
-            words(&[256, 3]),
-            words(&[iana::SOURCE_IPV4_ADDRESS.id, 4]),
-            words(&[iana::OCTET_DELTA_COUNT.id, 8]),
+            words(&[256, 4]),
+            words(&[ElementId::SOURCE_IPV4_ADDRESS.id(), 4]),
+            words(&[ElementId::OCTET_DELTA_COUNT.id(), 8]),
+            words(&[ElementId::FLOW_END_REASON.id(), 1]),
             words(&[0x8000 | 0x50, 2]),
             35_632u32.to_be_bytes().to_vec(),
         ]
@@ -134,33 +142,17 @@ fn ipfix_with_options() -> Vec<u8> {
         &[
             vec![192, 0, 2, 1],
             1_500u64.to_be_bytes().to_vec(),
+            vec![3],
             7u16.to_be_bytes().to_vec(),
         ]
         .concat(),
     );
-    let options_template = set(
-        3,
-        &words(&[
-            257,
-            2,
-            1,
-            iana::INGRESS_INTERFACE.id,
-            4,
-            iana::INTERFACE_NAME.id,
-            8,
-        ]),
-    );
-    let options = set(
-        257,
-        &[3u32.to_be_bytes().to_vec(), b"eth0\0\0\0\0".to_vec()].concat(),
-    );
-    ipfix(&[template, flow, options_template, options])
+    ipfix(&[template, flow])
 }
 
 struct Running {
     address: SocketAddr,
     events: Box<dyn Stream<Item = Event> + Unpin + Send>,
-    options: Box<dyn Stream<Item = Event> + Unpin + Send>,
 }
 
 async fn start(configure: impl FnOnce(&mut NetflowConfig)) -> Running {
@@ -168,10 +160,7 @@ async fn start(configure: impl FnOnce(&mut NetflowConfig)) -> Running {
     let mut config = NetflowConfig::from_address(address.into());
     configure(&mut config);
 
-    let (mut sender, events) = SourceSender::new_test();
-    let options = sender
-        .add_outputs(EventStatus::Delivered, OPTIONS_OUTPUT.to_owned())
-        .flat_map(into_event_stream);
+    let (sender, events) = SourceSender::new_test();
     let source = config
         .build(SourceContext::new_test(sender, None))
         .await
@@ -184,7 +173,6 @@ async fn start(configure: impl FnOnce(&mut NetflowConfig)) -> Running {
     Running {
         address,
         events: Box::new(events),
-        options: Box::new(options),
     }
 }
 
@@ -196,40 +184,13 @@ async fn send(to: SocketAddr, datagrams: &[Vec<u8>]) {
 }
 
 #[tokio::test]
-async fn netflow_v5_flow_as_ipfix_elements() {
+async fn netflow_v5_flow() {
     let event = assert_source_compliance(&SOCKET_PUSH_SOURCE_TAGS, async {
         let mut running = start(|_| {}).await;
         send(running.address, &[netflow_v5()]).await;
         collect_n(&mut running.events, 1).await.remove(0)
     })
     .await;
-
-    let log = event.as_log();
-    assert_eq!(log["sourceIPv4Address"], "192.0.2.1".into());
-    assert_eq!(log["destinationIPv4Address"], "198.51.100.2".into());
-    assert_eq!(log["sourceTransportPort"], 443.into());
-    assert_eq!(log["protocolIdentifier"], 6.into());
-    assert_eq!(log["octetDeltaCount"], 1_500.into());
-    assert_eq!(log["packetDeltaCount"], 10.into());
-    assert_eq!(log["bgpSourceAsNumber"], 64_500.into());
-    // The uptime-relative times are made absolute: the flow ended a second before export.
-    assert_eq!(
-        log["flowEndMilliseconds"],
-        Value::Timestamp(DateTime::from_timestamp(1_699_999_999, 0).unwrap())
-    );
-    assert_eq!(log["originalExporterIPv4Address"], EXPORTER.into());
-    assert!(log.contains(event_path!("collectionTimeMilliseconds")));
-    assert_eq!(log["host"], EXPORTER.into());
-    assert_eq!(log["flow_type"], "netflow_v5".into());
-    assert_eq!(log["source_type"], "netflow".into());
-    assert!(log.contains(event_path!("timestamp")));
-}
-
-#[tokio::test]
-async fn netflow_v5_flow_as_common_fields() {
-    let mut running = start(|config| config.format = RecordFormat::Common).await;
-    send(running.address, &[netflow_v5()]).await;
-    let event = collect_n(&mut running.events, 1).await.remove(0);
 
     let log = event.as_log();
     assert_eq!(log["flow_type"], "netflow_v5".into());
@@ -242,42 +203,86 @@ async fn netflow_v5_flow_as_common_fields() {
     assert_eq!(log["bytes"], 1_500.into());
     assert_eq!(log["packets"], 10.into());
     assert_eq!(log["src_as"], 64_500.into());
+    assert_eq!(log["in_if"], 1.into());
+    assert_eq!(log["out_if"], 2.into());
+    assert_eq!(log["tcp_flags"], 0x12.into());
     assert_eq!(log["sampler_address"], EXPORTER.into());
+    // The uptime-relative times are made absolute: the flow ended a second before export.
     assert_eq!(
         log["time_flow_end"],
         Value::Timestamp(DateTime::from_timestamp(1_699_999_999, 0).unwrap())
     );
-    assert!(!log.contains(event_path!("sourceIPv4Address")));
+    assert!(log.contains(event_path!("time_received")));
     assert_eq!(log["host"], EXPORTER.into());
+    assert_eq!(log["source_type"], "netflow".into());
+    assert!(log.contains(event_path!("timestamp")));
 }
 
 #[tokio::test]
-async fn ipfix_options_records_go_to_their_own_output() {
+async fn ipfix_flows_take_the_sampling_rate_of_options() {
+    let mut running = start(|_| {}).await;
+    send(running.address, &[ipfix_sampling_options(), ipfix_flow()]).await;
+
+    let events = collect_n(&mut running.events, 1).await;
+    let flow = events[0].as_log();
+    assert_eq!(flow["src_addr"], "192.0.2.1".into());
+    assert_eq!(flow["bytes"], 1_500.into());
+    assert_eq!(flow["sampling_rate"], 100.into());
+    assert_eq!(flow["observation_domain_id"], 1.into());
+    assert_eq!(flow["sequence_num"], 7.into());
+    assert_eq!(flow["flow_type"], "ipfix".into());
+    assert_eq!(flow["host"], EXPORTER.into());
+    // Options records are not events of their own.
+    assert_eq!(collect_ready(&mut running.events), Vec::new());
+}
+
+#[tokio::test]
+async fn extra_fields_are_added_to_flows() {
     let mut running = start(|config| {
-        config.custom_elements.push(CustomElement {
-            enterprise_number: 35_632,
-            id: 80,
-            name: "ntopL7Protocol".to_owned(),
-            data_type: ElementDataType::Unsigned16,
-        });
+        config.extra_fields = serde_yaml::from_str(indoc::indoc! {r"
+            - name: flowEndReason
+            - name: ntopL7Protocol
+              id: 80
+              enterprise_number: 35632
+              data_type: unsigned16
+            - name: ingressPhysicalInterface
+        "})
+        .unwrap();
     })
     .await;
-    send(running.address, &[ipfix_with_options()]).await;
+    send(running.address, &[ipfix_flow()]).await;
 
-    let flow = collect_n(&mut running.events, 1).await.remove(0);
-    let flow = flow.as_log();
-    assert_eq!(flow["sourceIPv4Address"], "192.0.2.1".into());
-    assert_eq!(flow["octetDeltaCount"], 1_500.into());
+    let events = collect_n(&mut running.events, 1).await;
+    let flow = events[0].as_log();
+    assert_eq!(flow["src_addr"], "192.0.2.1".into());
+    assert_eq!(flow["flowEndReason"], 3.into());
     assert_eq!(flow["ntopL7Protocol"], 7.into());
-    assert_eq!(flow["originalObservationDomainId"], 1.into());
-    assert_eq!(flow["flow_type"], "ipfix".into());
+    // An element the record does not have is left out.
+    assert!(!flow.contains(event_path!("ingressPhysicalInterface")));
+}
 
-    let options = collect_n(&mut running.options, 1).await.remove(0);
-    let options = options.as_log();
-    assert_eq!(options["ingressInterface"], 3.into());
-    assert_eq!(options["interfaceName"], "eth0".into());
-    assert_eq!(options["flow_type"], "ipfix".into());
-    assert!(collect_ready(&mut running.events).is_empty());
+#[test]
+fn extra_fields_are_checked() {
+    let resolve = |yaml: &str| {
+        let fields: Vec<ExtraField> = serde_yaml::from_str(yaml).unwrap();
+        ResolvedExtraFields::new(&fields).map(|resolved| resolved.keys)
+    };
+    let error = |yaml: &str| resolve(yaml).err().unwrap().to_string();
+
+    assert_eq!(
+        resolve("[{name: flowEndReason}, {name: vendorThing, id: 1, enterprise_number: 9}]")
+            .unwrap(),
+        [
+            KeyString::from("flowEndReason"),
+            KeyString::from("vendorThing")
+        ]
+    );
+    assert!(error("[{name: notAnElement}]").contains("not an element of IANA's registry"));
+    assert!(error("[{name: src_addr, id: 8}]").contains("name of a common flow field"));
+    assert!(error("[{name: flowEndReason}, {name: flowEndReason}]").contains("more than once"));
+    assert!(error("[{name: x, enterprise_number: 9}]").contains("without `id`"));
+    assert!(error("[{name: x, id: 40000}]").contains("does not fit in 15 bits"));
+    assert!(error("[{name: flowEndReason}, {name: reason, id: 136}]").contains("same element"));
 }
 
 #[tokio::test]
@@ -287,7 +292,7 @@ async fn vector_namespace_puts_the_exporter_in_metadata() {
     let event = collect_n(&mut running.events, 1).await.remove(0);
 
     let log = event.as_log();
-    assert_eq!(log["sourceIPv4Address"], "192.0.2.1".into());
+    assert_eq!(log["src_addr"], "192.0.2.1".into());
     assert!(!log.contains(event_path!("host")));
     assert!(!log.contains(event_path!("source_type")));
     let meta = log.metadata().value();
@@ -325,7 +330,7 @@ async fn unknown_versions_are_component_errors_and_the_source_goes_on() {
         let mut running = start(|_| {}).await;
         send(running.address, &[vec![0, 4, 0, 0], netflow_v5()]).await;
         let event = collect_n(&mut running.events, 1).await.remove(0);
-        assert_eq!(event.as_log()["sourceIPv4Address"], "192.0.2.1".into());
+        assert_eq!(event.as_log()["src_addr"], "192.0.2.1".into());
     })
     .await;
 }
@@ -338,7 +343,7 @@ async fn malformed_datagrams_are_component_errors_and_the_source_goes_on() {
         truncated.truncate(40);
         send(running.address, &[truncated, netflow_v5()]).await;
         let event = collect_n(&mut running.events, 1).await.remove(0);
-        assert_eq!(event.as_log()["sourceIPv4Address"], "192.0.2.1".into());
+        assert_eq!(event.as_log()["src_addr"], "192.0.2.1".into());
     })
     .await;
 }
@@ -350,9 +355,11 @@ async fn exporter_metrics() {
     let mut running = start(|_| {}).await;
     let mut truncated = netflow_v5();
     truncated.truncate(40);
+    // A data set of a template the exporter has not sent.
+    let undecoded = ipfix(&[set(300, &[0; 8])]);
     send(
         running.address,
-        &[vec![0, 4, 0, 0], truncated, netflow_v5()],
+        &[vec![0, 4, 0, 0], truncated, undecoded.clone(), netflow_v5()],
     )
     .await;
     collect_n(&mut running.events, 1).await;
@@ -379,11 +386,21 @@ async fn exporter_metrics() {
             "netflow_received_packets_total",
             &[("family", "netflow"), source_ip[0]]
         ),
-        Some(3.0)
+        Some(4.0)
     );
     assert_eq!(
+        // Malformed datagrams count too: the 4 of the unknown version and the 40 truncated.
         counter("netflow_received_bytes_total", &source_ip),
-        Some(f64::from(4 + 40 + 72))
+        Some(f64::from(
+            u32::try_from(4 + 40 + undecoded.len() + netflow_v5().len()).unwrap()
+        ))
+    );
+    assert_eq!(
+        counter(
+            "netflow_undecoded_sets_total",
+            &[("protocol", "ipfix"), source_ip[0]]
+        ),
+        Some(1.0)
     );
     assert_eq!(
         counter("netflow_unknown_version_packets_total", &source_ip),
@@ -419,7 +436,10 @@ async fn exporter_metrics() {
         Some(1.0)
     );
     assert_eq!(
-        counter("component_errors_total", &[("error_code", "truncated")]),
+        counter(
+            "component_errors_total",
+            &[("error_code", "invalid_packet")]
+        ),
         Some(1.0)
     );
 }
@@ -431,8 +451,7 @@ fn output_schema_definitions() {
     ));
     for namespace in [LogNamespace::Legacy, LogNamespace::Vector] {
         let outputs = config.outputs(namespace);
-        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].port, None);
-        assert_eq!(outputs[1].port.as_deref(), Some(OPTIONS_OUTPUT));
     }
 }

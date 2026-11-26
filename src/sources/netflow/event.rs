@@ -1,119 +1,20 @@
-//! Flow records as the objects of log events.
-
-use std::collections::btree_map::Entry;
+//! Flows as the objects of log events.
 
 use chrono::DateTime;
 use ordered_float::NotNan;
-use rustflow_core_new::{
-    convert::{CommonFlow, FlowType},
-    for_each_flow_field,
-    protocol::{
-        Protocol,
-        information_element::{ElementId, Registry},
-        value::Value as FlowValue,
-    },
-    reader::Record,
-};
+use rustflow_core::{common_flow::CommonFlow, for_each_flow_field, value::Value as FlowValue};
 use vrl::value::{KeyString, ObjectMap, Value};
 
-/// A record as an object keyed by the names of its information elements, such as
-/// `sourceIPv4Address`, scope elements first. An element the registry does not name is keyed by
-/// its number, `(id)` or `(pen/id)`; one the record holds more than once is keyed by an array of
-/// its values.
-///
-/// `reference_secs`, a UNIX second near the record's times such as when it was received, picks
-/// the era of the date-times that wrap.
-pub(super) fn elements_object(
-    record: &Record,
-    registry: &Registry,
-    reference_secs: i64,
-) -> ObjectMap {
-    let mut object = ObjectMap::new();
-    for (element, value) in record.scope_elements().chain(record.iter()) {
-        let Some(value) = value_of(value, reference_secs) else {
-            continue;
-        };
-        match object.entry(element_name(registry, element)) {
-            Entry::Vacant(entry) => {
-                entry.insert(value);
-            }
-            Entry::Occupied(mut entry) => match entry.get_mut() {
-                Value::Array(values) => values.push(value),
-                first => {
-                    let first = std::mem::replace(first, Value::Null);
-                    entry.insert(Value::Array(vec![first, value]));
-                }
-            },
-        }
-    }
-    object
-}
-
-fn element_name(registry: &Registry, element: ElementId) -> KeyString {
-    match registry.get(element) {
-        Some(known) => KeyString::from(known.name.as_ref()),
-        None => KeyString::from(element.to_string()),
-    }
-}
-
-/// A value as Vector holds it: integers and floats as numbers, date-times as timestamps, and
-/// addresses and octets in their RFC 7373 textual form. Lists, which have no such form, and
-/// values to ignore are `None`.
-fn value_of(value: &FlowValue, reference_secs: i64) -> Option<Value> {
-    Some(match value {
-        FlowValue::Unsigned8(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Unsigned16(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Unsigned32(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Unsigned64(v) => unsigned(*v),
-        FlowValue::Signed8(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Signed16(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Signed32(v) => Value::Integer(i64::from(*v)),
-        FlowValue::Signed64(v) => Value::Integer(*v),
-        FlowValue::Float32(v) => Value::Float(NotNan::new(f64::from(*v)).ok()?),
-        FlowValue::Float64(v) => Value::Float(NotNan::new(*v).ok()?),
-        FlowValue::Boolean(v) => Value::Boolean(*v),
-        FlowValue::String(v) => Value::from(v.as_str()),
-        FlowValue::DateTimeSeconds(_)
-        | FlowValue::DateTimeMilliseconds(_)
-        | FlowValue::DateTimeMicroseconds(_)
-        | FlowValue::DateTimeNanoseconds(_) => value
-            .unix_nanos(reference_secs)
-            .and_then(|nanos| i64::try_from(nanos).ok())
-            .map_or_else(
-                || Value::from(value.to_string()),
-                |nanos| Value::Timestamp(DateTime::from_timestamp_nanos(nanos)),
-            ),
-        FlowValue::Unsigned256(_)
-        | FlowValue::MacAddress(_)
-        | FlowValue::OctetArray(_)
-        | FlowValue::Ipv4Address(_)
-        | FlowValue::Ipv6Address(_) => Value::from(value.to_string()),
-        FlowValue::BasicList(_)
-        | FlowValue::SubTemplateList(_)
-        | FlowValue::SubTemplateMultiList(_)
-        | FlowValue::Null => return None,
-    })
-}
-
-/// An unsigned 64-bit integer, as a string when it is past the integers Vector holds.
-fn unsigned(value: u64) -> Value {
-    i64::try_from(value).map_or_else(|_| Value::from(value.to_string()), Value::Integer)
-}
-
-const fn flow_type_name(flow_type: FlowType) -> &'static str {
-    match flow_type {
-        FlowType::NetflowV5 => "netflow_v5",
-        FlowType::NetflowV9 => "netflow_v9",
-        FlowType::Ipfix => "ipfix",
-        FlowType::SflowV5 => "sflow_v5",
-    }
-}
-
-/// Defines `common_flow_object` from the fields of a `CommonFlow`, each a kind and whether it is
+/// Defines `COMMON_FIELD_KEYS` and `common_flow_object` from the fields of a `CommonFlow`, each a kind and whether it is
 /// always set, as `for_each_flow_field!` lists them.
 macro_rules! common_flow_object {
     ($($name:ident: $kind:ident $presence:ident,)*) => {
-        /// A flow as an object of the fixed fields of a `CommonFlow`, unset fields left out.
+        /// The keys of a flow's common fields, which extra fields must not take.
+        pub(super) const COMMON_FIELD_KEYS: &[&str] = &[
+            $( common_flow_object!(@key $kind, $name), )*
+        ];
+
+        /// A flow as an object of the fields of a `CommonFlow`, unset fields left out.
         pub(super) fn common_flow_object(flow: &CommonFlow) -> ObjectMap {
             let mut object = ObjectMap::new();
             $( common_flow_object!(@field object, flow.$name, $name, $kind, $presence); )*
@@ -134,14 +35,18 @@ macro_rules! common_flow_object {
             );
         }
     };
-    (@value FlowType, $value:expr) => { Value::from(flow_type_name($value)) };
+    (@key Timestamp, $name:ident) => {
+        strip_ns(stringify!($name))
+    };
+    (@key $kind:ident, $name:ident) => { stringify!($name) };
+    (@value Protocol, $value:expr) => { Value::from($value.name()) };
     (@value Timestamp, $value:expr) => { Value::Timestamp(DateTime::from_timestamp_nanos($value)) };
     (@value U8, $value:expr) => { Value::Integer(i64::from($value)) };
     (@value U16, $value:expr) => { Value::Integer(i64::from($value)) };
     (@value U32, $value:expr) => { Value::Integer(i64::from($value)) };
     (@value U64, $value:expr) => { unsigned($value) };
     (@value Ip, $value:expr) => { Value::from($value.to_string()) };
-    (@value Mac, $value:expr) => { Value::from(FlowValue::MacAddress($value.into_array()).to_string()) };
+    (@value Mac, $value:expr) => { Value::from($value.to_string()) };
 }
 
 for_each_flow_field!(common_flow_object);
@@ -150,189 +55,149 @@ for_each_flow_field!(common_flow_object);
 /// their names.
 fn field_key(kind: &str, name: &'static str) -> KeyString {
     match kind {
-        "Timestamp" => KeyString::from(name.strip_suffix("_ns").unwrap_or(name)),
+        "Timestamp" => KeyString::from(strip_ns(name)),
         _ => KeyString::from(name),
     }
 }
 
-/// The name of a record's protocol, such as `netflow_v9`, as events and metrics give it.
-pub(super) fn protocol_name(record: &Record) -> &'static str {
-    protocol_of(record.protocol)
+/// `name` without a trailing `_ns`.
+const fn strip_ns(name: &'static str) -> &'static str {
+    match name.as_bytes() {
+        [.., b'_', b'n', b's'] => name.split_at(name.len() - 3).0,
+        _ => name,
+    }
 }
 
-/// The name of `protocol`, such as `netflow_v9`.
-pub(super) fn protocol_of(protocol: Protocol) -> &'static str {
-    flow_type_name(protocol.into())
+/// An information element's value as Vector holds it: integers and floats as numbers, date-times
+/// as timestamps, and addresses and octets in their RFC 7373 textual form. Lists, which have no
+/// such form, and values to ignore are `None`.
+pub(super) fn value_of(value: &FlowValue) -> Option<Value> {
+    Some(match value {
+        FlowValue::Unsigned8(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Unsigned16(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Unsigned32(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Unsigned64(v) => unsigned(*v),
+        FlowValue::Signed8(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Signed16(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Signed32(v) => Value::Integer(i64::from(*v)),
+        FlowValue::Signed64(v) => Value::Integer(*v),
+        FlowValue::Float32(v) => Value::Float(NotNan::new(f64::from(*v)).ok()?),
+        FlowValue::Float64(v) => Value::Float(NotNan::new(*v).ok()?),
+        FlowValue::Boolean(v) => Value::Boolean(*v),
+        // A fixed-length string is padded with trailing NULs, which are not part of the value.
+        FlowValue::String(v) => Value::from(v.trim_end_matches('\0')),
+        FlowValue::MacAddress(v) => Value::from(v.to_string()),
+        FlowValue::Ipv4Address(v) => Value::from(v.to_string()),
+        FlowValue::Ipv6Address(v) => Value::from(v.to_string()),
+        FlowValue::DateTimeSeconds(_)
+        | FlowValue::DateTimeMilliseconds(_)
+        | FlowValue::DateTimeMicroseconds(_)
+        | FlowValue::DateTimeNanoseconds(_) => match value
+            .to_timestamp()
+            .and_then(|time| i64::try_from(time.as_nanosecond()).ok())
+        {
+            Some(nanos) => Value::Timestamp(DateTime::from_timestamp_nanos(nanos)),
+            None => Value::from(value.to_text().ok()?),
+        },
+        FlowValue::BasicList(_)
+        | FlowValue::SubTemplateList(_)
+        | FlowValue::SubTemplateMultiList(_)
+        | FlowValue::Null => return None,
+        // Octet arrays, unsigned256, and whatever later versions add.
+        _ => Value::from(value.to_text().ok()?),
+    })
+}
+
+/// An unsigned 64-bit integer, as a string when it is past the integers Vector holds.
+fn unsigned(value: u64) -> Value {
+    i64::try_from(value).map_or_else(|_| Value::from(value.to_string()), Value::Integer)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::{Ipv4Addr, Ipv6Addr},
-        sync::Arc,
-    };
+    use std::net::{IpAddr, Ipv4Addr};
 
     use chrono::{TimeZone, Utc};
-    use rustflow_core_new::{protocol::information_element::iana, reader::Scope};
+    use rustflow_core::value::MacAddress;
     use similar_asserts::assert_eq;
     use vrl::value;
 
+    use rustflow_core::common_flow::FlowType;
+
     use super::*;
 
-    fn record(scope: Vec<(Scope, FlowValue)>, fields: Vec<(ElementId, FlowValue)>) -> Record {
-        let (elements, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
-        Record {
-            protocol: Protocol::Ipfix,
-            sequence_number: 7,
-            scope,
-            elements: Arc::new(elements.into()),
-            values,
+    #[test]
+    fn common_field_keys_name_timestamps_without_ns() {
+        assert!(COMMON_FIELD_KEYS.contains(&"time_received"));
+        assert!(COMMON_FIELD_KEYS.contains(&"src_addr"));
+        assert!(!COMMON_FIELD_KEYS.contains(&"time_received_ns"));
+        assert_eq!(COMMON_FIELD_KEYS.len(), CommonFlow::FIELD_NAMES.len());
+    }
+
+    #[test]
+    fn values_are_typed() {
+        use std::net::Ipv6Addr;
+
+        let cases = [
+            (FlowValue::Unsigned16(443), Some(value!(443))),
+            (
+                FlowValue::Unsigned64(u64::MAX),
+                Some(value!("18446744073709551615")),
+            ),
+            (FlowValue::Signed32(-3), Some(value!(-3))),
+            (FlowValue::Float64(f64::NAN), None),
+            (FlowValue::Boolean(true), Some(value!(true))),
+            (FlowValue::String("eth0\0\0".into()), Some(value!("eth0"))),
+            (
+                FlowValue::Ipv6Address(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 3)),
+                Some(value!("2001:db8::3")),
+            ),
+            (
+                FlowValue::MacAddress(MacAddress::from([0, 0x1b, 0x21, 0xaa, 0xbb, 0xcc])),
+                Some(value!("00:1b:21:aa:bb:cc")),
+            ),
+            (
+                FlowValue::OctetArray(vec![0, 0x64, 1]),
+                Some(value!("006401")),
+            ),
+            (
+                FlowValue::DateTimeMilliseconds(1_352_140_261_135),
+                Some(Value::Timestamp(
+                    Utc.timestamp_millis_opt(1_352_140_261_135).unwrap(),
+                )),
+            ),
+            (FlowValue::Null, None),
+        ];
+        for (flow_value, expected) in cases {
+            assert_eq!(value_of(&flow_value), expected, "{flow_value:?}");
         }
     }
 
-    fn object(record: &Record) -> Value {
-        Value::Object(elements_object(record, &Registry::iana(), 1_700_000_000))
-    }
-
     #[test]
-    fn elements_are_keyed_by_name_with_typed_values() {
-        let flow = record(
-            Vec::new(),
-            vec![
-                (
-                    iana::FLOW_START_MILLISECONDS,
-                    FlowValue::DateTimeMilliseconds(1_352_140_261_135),
-                ),
-                (iana::OCTET_DELTA_COUNT, FlowValue::Unsigned64(195_383)),
-                (
-                    iana::SOURCE_IPV4_ADDRESS,
-                    FlowValue::Ipv4Address(Ipv4Addr::new(192, 0, 2, 1)),
-                ),
-                (
-                    iana::DESTINATION_IPV6_ADDRESS,
-                    FlowValue::Ipv6Address(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 3)),
-                ),
-                (iana::SOURCE_TRANSPORT_PORT, FlowValue::Unsigned16(80)),
-                (
-                    iana::SOURCE_MAC_ADDRESS,
-                    FlowValue::MacAddress([0, 0x1b, 0x21, 0xaa, 0xbb, 0xcc]),
-                ),
-                (iana::INTERFACE_NAME, FlowValue::String("eth0".into())),
-                (iana::FLOW_END_REASON, FlowValue::Null),
-            ],
+    fn common_flows_have_typed_fields() {
+        let mut flow = CommonFlow::new(
+            FlowType::Ipfix,
+            1_700_000_000_000_000_000,
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+            7,
         );
+        flow.src_addr = Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+        flow.bytes = Some(1_000);
+        flow.packets = Some(u64::MAX);
+        flow.src_port = Some(443);
+        flow.src_mac = Some(MacAddress::from([0, 0x1b, 0x21, 0xaa, 0xbb, 0xcc]));
 
         assert_eq!(
-            object(&flow),
-            value!({
-                "flowStartMilliseconds": (Utc.timestamp_millis_opt(1_352_140_261_135).unwrap()),
-                "octetDeltaCount": 195_383,
-                "sourceIPv4Address": "192.0.2.1",
-                "destinationIPv6Address": "2001:db8::3",
-                "sourceTransportPort": 80,
-                "sourceMacAddress": "00:1b:21:aa:bb:cc",
-                "interfaceName": "eth0",
-            })
-        );
-    }
-
-    #[test]
-    fn an_element_held_twice_is_keyed_once_by_an_array() {
-        let flow = record(
-            Vec::new(),
-            vec![
-                (
-                    iana::MPLS_TOP_LABEL_STACK_SECTION,
-                    FlowValue::OctetArray(vec![0, 0x64, 1]),
-                ),
-                (iana::PACKET_DELTA_COUNT, FlowValue::Unsigned64(1)),
-                (
-                    iana::MPLS_TOP_LABEL_STACK_SECTION,
-                    FlowValue::OctetArray(vec![0, 0xc8, 1]),
-                ),
-                (
-                    iana::MPLS_TOP_LABEL_STACK_SECTION,
-                    FlowValue::OctetArray(vec![0, 0xff, 1]),
-                ),
-            ],
-        );
-
-        assert_eq!(
-            object(&flow),
-            value!({
-                "mplsTopLabelStackSection": ["006401", "00c801", "00ff01"],
-                "packetDeltaCount": 1,
-            })
-        );
-    }
-
-    #[test]
-    fn unnamed_elements_are_keyed_by_number_and_scope_comes_first() {
-        let options = record(
-            vec![(
-                Scope::Element(iana::INGRESS_INTERFACE),
-                FlowValue::Unsigned32(3),
-            )],
-            vec![(
-                ElementId::from((35_566, 403)),
-                FlowValue::String("sip:a".into()),
-            )],
-        );
-
-        assert_eq!(
-            object(&options),
-            value!({ "ingressInterface": 3, "(35566/403)": "sip:a" })
-        );
-    }
-
-    #[test]
-    fn integers_past_i64_and_nan_floats() {
-        let flow = record(
-            Vec::new(),
-            vec![
-                (iana::OCTET_TOTAL_COUNT, FlowValue::Unsigned64(u64::MAX)),
-                (iana::SAMPLING_PROBABILITY, FlowValue::Float64(f64::NAN)),
-            ],
-        );
-
-        assert_eq!(
-            object(&flow),
-            value!({ "octetTotalCount": "18446744073709551615" })
-        );
-    }
-
-    #[test]
-    fn common_flows_have_fixed_fields() {
-        let flow = record(
-            Vec::new(),
-            vec![
-                (
-                    iana::COLLECTION_TIME_MILLISECONDS,
-                    FlowValue::DateTimeMilliseconds(1_700_000_000_000),
-                ),
-                (
-                    iana::SOURCE_IPV4_ADDRESS,
-                    FlowValue::Ipv4Address(Ipv4Addr::new(192, 0, 2, 1)),
-                ),
-                (iana::OCTET_DELTA_COUNT, FlowValue::Unsigned64(1_000)),
-                (iana::SOURCE_TRANSPORT_PORT, FlowValue::Unsigned16(443)),
-                (
-                    iana::SOURCE_MAC_ADDRESS,
-                    FlowValue::MacAddress([0, 0x1b, 0x21, 0xaa, 0xbb, 0xcc]),
-                ),
-            ],
-        );
-
-        assert_eq!(
-            Value::Object(common_flow_object(&CommonFlow::from(&flow))),
+            Value::Object(common_flow_object(&flow)),
             value!({
                 "flow_type": "ipfix",
-                "time_received": (Utc.timestamp_millis_opt(1_700_000_000_000).unwrap()),
+                "time_received": (Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
+                "sampler_address": "192.0.2.10",
                 "sequence_num": 7,
                 "bytes": 1_000,
+                "packets": "18446744073709551615",
                 "src_addr": "192.0.2.1",
                 "src_mac": "00:1b:21:aa:bb:cc",
-                "etype": 0x0800,
                 "src_port": 443,
             })
         );
